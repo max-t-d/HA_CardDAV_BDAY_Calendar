@@ -131,6 +131,36 @@ async def test_icloud_style_discovery():
     assert all(kwargs["auth"].login == "user@example.com" for _, _, kwargs in session.calls)
 
 
+async def test_icloud_three_digit_shard_discovery():
+    # Real iCloud responses also point to three-digit shards like p128.
+    home = "https://p128-contacts.icloud.com:443/1234/carddavhome/"
+    book = "https://p128-contacts.icloud.com:443/1234/carddavhome/card/"
+    home_set = _multistatus(
+        _response(
+            "/1234/principal/",
+            f"<c:addressbook-home-set><d:href>{home}</d:href></c:addressbook-home-set>",
+        )
+    )
+    listing = _multistatus(
+        _response(home, "<d:resourcetype><d:collection/></d:resourcetype>"),
+        _response(
+            book,
+            "<d:resourcetype><d:collection/><c:addressbook/></d:resourcetype>"
+            "<d:displayname>Kontakte</d:displayname>",
+        ),
+    )
+    session = FakeSession(
+        {
+            ("PROPFIND", ROOT): [FakeResponse(207, PRINCIPAL_RESPONSE)],
+            ("PROPFIND", PRINCIPAL): [FakeResponse(207, home_set)],
+            ("PROPFIND", home): [FakeResponse(207, listing)],
+        }
+    )
+    books = await _client(session).discover_addressbooks()
+    assert [(b.url, b.name) for b in books] == [(book, "Kontakte")]
+    assert [url for _, url, _ in session.calls] == [ROOT, PRINCIPAL, home]
+
+
 async def test_direct_addressbook_url():
     listing = _multistatus(
         _response(
@@ -409,7 +439,9 @@ async def test_addressbook_href_on_other_port_is_refused():
     [
         "https://evil.contacts.icloud.com/dav/",
         "https://p56-contacts.icloud.com.evil.example/dav/",
-        "https://p5-contacts.icloud.com/dav/",
+        "https://p-contacts.icloud.com/dav/",
+        "https://q56-contacts.icloud.com/dav/",
+        "https://p12345-contacts.icloud.com/dav/",
     ],
 )
 async def test_icloud_allowlist_is_narrow(target: str):

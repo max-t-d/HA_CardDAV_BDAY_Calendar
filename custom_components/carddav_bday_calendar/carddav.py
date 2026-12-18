@@ -28,9 +28,11 @@ _MAX_REDIRECTS = 5
 _REDIRECT_STATUSES = frozenset({301, 302, 307, 308})
 
 # Narrow allowlist for iCloud CardDAV: Apple redirects accounts to a shard
-# host named pNN-contacts.icloud.com (exactly two digits).
+# host named p<N>-contacts.icloud.com, where <N> is one to four digits
+# (real responses use two-digit shards such as p37 and three-digit ones such
+# as p128). Still only that exact shape, no other subdomains or hosts.
 _ICLOUD_HOST = "contacts.icloud.com"
-_ICLOUD_SHARD_HOST_RE = re.compile(r"^p[0-9]{2}-contacts\.icloud\.com$")
+_ICLOUD_SHARD_HOST_RE = re.compile(r"^p[0-9]{1,4}-contacts\.icloud\.com$")
 
 _PROPFIND_BODY = """<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav">
@@ -159,7 +161,7 @@ class _UrlValidator:
     - Default allowlist: exactly the configured host and port.
     - iCloud exception: when the configured host is an iCloud CardDAV host,
       contacts.icloud.com and the documented shard hosts
-      pNN-contacts.icloud.com (exactly two digits) are allowed, on the
+      p<N>-contacts.icloud.com (one to four digits) are allowed, on the
       configured port only. No arbitrary subdomains or other hosts.
     - Server-supplied URLs must not target loopback, link-local or private IP
       addresses. Only the host the user configured explicitly is exempt, so
