@@ -2,3 +2,10 @@
 asyncio_mode = "auto"
 pythonpath = ["."]
 testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["custom_components/carddav_bday_calendar"]
+omit = ["tests/*"]
+
+[tool.coverage.report]
+show_missing = true

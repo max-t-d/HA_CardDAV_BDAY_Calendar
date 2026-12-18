@@ -33,7 +33,9 @@ jobs:
         run: pip install -r requirements_test.txt
 
       - name: Run tests
-        run: pytest
+        # Bare --cov uses the source from [tool.coverage.run] in pyproject.toml;
+        # the term-missing report is written to the CI log.
+        run: pytest --cov --cov-report=term-missing
 
       # Informational only (continue-on-error): requirements_test.txt is unpinned
       # and pulls in the whole Home Assistant dependency tree, so newly disclosed

@@ -158,7 +158,7 @@ async def test_well_known_fallback():
     )
     # The well-known response lists an addressbook directly.
     books = await _client(session, "https://example.org").discover_addressbooks()
-    assert len(books) == 1
+    assert [(b.url, b.name) for b in books] == [("https://example.org/1234/x/", "Kontakte")]
 
 
 async def test_redirect_to_other_host_is_refused():
@@ -598,3 +598,97 @@ async def test_unreadable_bday_formats_are_warned_about(caplog):
 def test_parse_report_rejects_garbage():
     with pytest.raises(CardDavError, match="Invalid XML"):
         parse_report(b"<not xml")
+
+
+@pytest.mark.parametrize("status", [307, 308])
+async def test_307_and_308_redirects_are_followed(status: int):
+    url = "https://radicale.example/dav/book/"
+    target = "https://radicale.example/redirected/"
+    listing = _multistatus(
+        _response(
+            "/redirected/",
+            "<d:resourcetype><d:collection/><c:addressbook/></d:resourcetype>",
+        )
+    )
+    session = FakeSession(
+        {
+            ("PROPFIND", url): [FakeResponse(status, headers={"Location": "/redirected/"})],
+            ("PROPFIND", target): [FakeResponse(207, listing)],
+        }
+    )
+    books = await _client(session, url).discover_addressbooks()
+    assert [(b.url, b.name) for b in books] == [(target, "redirected")]
+
+
+async def test_protocol_relative_redirect_on_the_same_host_is_followed():
+    target = "https://contacts.icloud.com/redirected/"
+    listing = _multistatus(
+        _response(
+            "/redirected/",
+            "<d:resourcetype><d:collection/><c:addressbook/></d:resourcetype>",
+        )
+    )
+    session = FakeSession(
+        {
+            ("PROPFIND", ROOT): [
+                FakeResponse(302, headers={"Location": "//contacts.icloud.com/redirected/"})
+            ],
+            ("PROPFIND", target): [FakeResponse(207, listing)],
+        }
+    )
+    books = await _client(session).discover_addressbooks()
+    assert [b.url for b in books] == [target]
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "https://[::ffff:127.0.0.1]/dav/",
+        "https://[::ffff:169.254.169.254]/dav/",
+        "https://0.0.0.0/dav/",
+    ],
+)
+async def test_server_supplied_mapped_or_unspecified_target_is_refused(target: str):
+    principal = _multistatus(
+        _response(
+            "/",
+            f"<d:current-user-principal><d:href>{target}</d:href></d:current-user-principal>",
+        )
+    )
+    session = FakeSession({("PROPFIND", ROOT): [FakeResponse(207, principal)]})
+    with pytest.raises(CardDavError, match="private|loopback"):
+        await _client(session).discover_addressbooks()
+    assert [url for _, url, _ in session.calls] == [ROOT]
+
+
+async def test_discovery_without_addressbook_or_home_set_is_empty():
+    empty = _multistatus()
+    session = FakeSession(
+        {
+            ("PROPFIND", ROOT): [FakeResponse(207, empty)],
+            ("PROPFIND", f"{ROOT}/.well-known/carddav"): [FakeResponse(207, empty)],
+        }
+    )
+    assert await _client(session).discover_addressbooks() == []
+
+
+async def test_discover_reports_the_configured_url_error_first():
+    session = FakeSession({})  # every request answers 404
+    with pytest.raises(CardDavHttpError) as err:
+        await _client(session).discover_addressbooks()
+    assert str(err.value) == f"HTTP 404 from {ROOT}"
+
+
+@pytest.mark.parametrize(
+    ("url", "match"),
+    [
+        ("https://contacts.icloud.com:99999/dav/", "invalid port"),
+        ("https://[::1", "malformed URL"),
+        (f"https://{'a' * 64}.example/dav/", "invalid host name"),
+    ],
+)
+async def test_malformed_server_url_is_refused(url: str, match: str):
+    session = FakeSession({})
+    with pytest.raises(CardDavError, match=match):
+        _client(session, url)
+    assert session.calls == []

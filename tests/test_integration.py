@@ -547,3 +547,63 @@ async def test_extreme_birth_years_and_year_9999_events_keep_entity_working(
         "9999-10-08",
         "9999-10-09",
     ]
+
+
+# --- additional regression tests ------------------------------------------
+
+
+async def test_flow_requires_selecting_at_least_one_addressbook(hass: HomeAssistant) -> None:
+    other = AddressBook("https://c.example/work/", "Arbeit")
+    with patch(f"{CLIENT}.discover_addressbooks", return_value=[BOOK, other]):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": "user"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], USER_INPUT
+        )
+        assert result["step_id"] == "addressbooks"
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_ADDRESSBOOKS: []}
+        )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "addressbooks"
+    assert result["errors"] == {"base": "no_addressbook_selected"}
+    hass.config_entries.flow.async_abort(result["flow_id"])
+
+
+async def test_reauth_errors_keep_the_flow_open(hass: HomeAssistant) -> None:
+    entry = _entry()
+    entry.add_to_hass(hass)
+    with patch(f"{CLIENT}.fetch_birthdays", side_effect=CardDavAuthError("revoked")):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert [f["context"]["source"] for f in flows] == ["reauth"]
+
+    for side_effect, expected in (
+        (CardDavAuthError("no"), "invalid_auth"),
+        (CardDavConnectionError("down"), "cannot_connect"),
+        (RuntimeError("bug"), "unknown"),
+    ):
+        with patch(f"{CLIENT}.discover_addressbooks", side_effect=side_effect):
+            result = await hass.config_entries.flow.async_configure(
+                flows[0]["flow_id"], {CONF_PASSWORD: "new-password"}
+            )
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "reauth_confirm"
+        assert result["errors"] == {"base": expected}
+
+    hass.config_entries.flow.async_abort(flows[0]["flow_id"])
+
+
+async def test_state_is_off_without_any_birthday(hass: HomeAssistant, freezer) -> None:
+    freezer.move_to("2026-10-08 12:00:00+02:00")
+    entry = _entry()
+    await hass.config.async_set_time_zone("Europe/Berlin")
+    entry.add_to_hass(hass)
+    with patch(f"{CLIENT}.fetch_birthdays", return_value=[]):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    state = hass.states.get(_calendar_entity_id(hass, entry))
+    assert state is not None
+    assert state.state == STATE_OFF
