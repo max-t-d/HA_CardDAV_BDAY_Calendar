@@ -26,9 +26,11 @@ async def async_setup_entry(
 
 
 def _all_day_event(birthday: Birthday, occurrence: date) -> CalendarEvent:
+    # All-day events end exclusively; date.max has no representable next day.
+    end = occurrence + timedelta(days=1) if occurrence < date.max else occurrence
     return CalendarEvent(
         start=occurrence,
-        end=occurrence + timedelta(days=1),  # all-day events end exclusively
+        end=end,  # all-day events end exclusively
         summary=event_title(birthday, occurrence),
     )
 

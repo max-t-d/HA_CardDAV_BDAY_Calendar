@@ -1,5 +1,7 @@
 """vCard BDAY parsing."""
 
+from datetime import date
+
 import pytest
 
 from custom_components.carddav_bday_calendar.vcard import Birthday, parse_bday, parse_vcard
@@ -34,6 +36,34 @@ def test_apple_placeholder_year_without_param():
     assert parse_bday("1604-05-17") == (None, 5, 17)
 
 
+def test_zero_year_is_treated_as_without_year():
+    assert parse_bday("0000-05-17") == (None, 5, 17)
+
+
+REFERENCE_TODAY = date(2026, 12, 18)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("9999-12-31", (None, 12, 31)),
+        ("9998-05-17", (None, 5, 17)),
+        ("2027-01-01", (None, 1, 1)),
+    ],
+)
+def test_future_and_extreme_years_are_treated_as_without_year(value, expected):
+    assert parse_bday(value, today=REFERENCE_TODAY) == expected
+
+
+def test_current_year_is_within_the_plausibility_corridor():
+    assert parse_bday("2026-05-17", today=REFERENCE_TODAY) == (2026, 5, 17)
+
+
+def test_extreme_year_card_keeps_day_without_year():
+    card = _card("UID:abc", "FN:Max", "BDAY:9999-12-31")
+    assert parse_vcard(card, today=REFERENCE_TODAY) == Birthday("abc", "Max", 12, 31, None)
+
+
 def test_group_prefix_and_folded_lines():
     card = _card(
         "UID:abc",
@@ -62,6 +92,15 @@ def test_unusable_birthdays(value):
 
 
 def test_leap_day_is_valid_without_year():
+    assert parse_bday("--0229") == (None, 2, 29)
+
+
+def test_leap_day_is_checked_against_real_birth_year():
+    assert parse_bday("1900-02-29") is None
+    assert parse_bday("2100-02-29", today=date(2100, 1, 1)) is None
+    assert parse_bday("9999-02-29", today=REFERENCE_TODAY) is None
+    assert parse_bday("1992-02-29") == (1992, 2, 29)
+    assert parse_bday("2000-02-29") == (2000, 2, 29)
     assert parse_bday("--0229") == (None, 2, 29)
 
 

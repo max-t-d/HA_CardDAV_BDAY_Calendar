@@ -409,3 +409,48 @@ async def test_leap_day_person_in_march_of_non_leap_year(hass: HomeAssistant, fr
     )
     events = response["calendar.birthdays"]["events"]
     assert [(e["start"], e["summary"]) for e in events] == [("2027-03-01", "🎂 Schaltjahr (35)")]
+
+
+async def test_extreme_birth_years_and_year_9999_events_keep_entity_working(
+    hass: HomeAssistant, freezer
+) -> None:
+    freezer.move_to("2026-10-08 12:00:00+02:00")
+    birthdays = [
+        *BIRTHDAYS,
+        Birthday("4", "Zukunft", 1, 1, 9999),
+        Birthday("5", "FastZukunft", 12, 31, 9998),
+    ]
+    entry = _entry()
+    await hass.config.async_set_time_zone("Europe/Berlin")
+    entry.add_to_hass(hass)
+    with patch(f"{CLIENT}.fetch_birthdays", return_value=birthdays):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    # Extreme birth years do not raise in the entity state (next_occurrence -> None).
+    state = hass.states.get("calendar.birthdays")
+    assert state is not None
+    assert state.state == STATE_ON
+    assert state.attributes["message"] == "🎂 Max"
+
+    # A get_events range ending in year 9999 must not try to build year 10000.
+    response = await hass.services.async_call(
+        "calendar",
+        "get_events",
+        {
+            "entity_id": "calendar.birthdays",
+            "start_date_time": "9998-01-01 00:00:00",
+            "end_date_time": "9999-12-31 00:00:00",
+        },
+        blocking=True,
+        return_response=True,
+    )
+    events = response["calendar.birthdays"]["events"]
+    assert [e["start"] for e in events] == [
+        "9998-03-01",
+        "9998-10-08",
+        "9998-10-09",
+        "9999-03-01",
+        "9999-10-08",
+        "9999-10-09",
+    ]
