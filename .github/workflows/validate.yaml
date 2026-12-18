@@ -7,19 +7,41 @@ on:
     - cron: "0 4 * * 1"
   workflow_dispatch:
 
+# Least privilege: both validations only read the repository contents.
+# Note: the HACS action's optional PR comment feature cannot post with this
+# read-only token; the official HACS documentation recommends `permissions: {}`
+# for the same workflow, so validation itself is unaffected.
+permissions:
+  contents: read
+
 jobs:
   hacs:
     name: HACS validation
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
-      - uses: hacs/action@main
+      - name: Check out repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      # hacs/action is a Docker action that always pulls the mutable image tag
+      # ghcr.io/hacs/action:main; pinning the action definition to the latest
+      # release (22.5.0, 2022) keeps the workflow immutable but cannot pin the image.
+      - name: HACS validation
+        uses: hacs/action@d556e736723344f83838d08488c983a15381059a # 22.5.0
         with:
           category: integration
 
   hassfest:
     name: Hassfest validation
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
-      - uses: home-assistant/actions/hassfest@master
+      - name: Check out repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Hassfest validation
+        uses: home-assistant/actions/hassfest@07f46fd2e19967768b5fd3000f91f857452b767c # 2026.11.0

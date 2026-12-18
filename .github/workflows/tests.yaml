@@ -5,13 +5,43 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Least privilege: the workflow only needs to read the repository contents.
+permissions:
+  contents: read
+
+# Cancel superseded runs of the same workflow/ref (e.g. a new push to a PR).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   pytest:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - name: Check out repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.13"
-      - run: pip install -r requirements_test.txt
-      - run: pytest
+
+      - name: Install test dependencies
+        run: pip install -r requirements_test.txt
+
+      - name: Run tests
+        run: pytest
+
+      # Informational only (continue-on-error): requirements_test.txt is unpinned
+      # and pulls in the whole Home Assistant dependency tree, so newly disclosed
+      # CVEs in transitive dependencies must not block unrelated test runs.
+      # pip-audit is pinned for reproducible CI runs; bump the version manually
+      # (Dependabot does not track inline pip installs in workflows).
+      - name: Audit dependencies for known vulnerabilities
+        continue-on-error: true
+        run: |
+          python -m pip install --disable-pip-version-check "pip-audit==2.10.1"
+          python -m pip_audit --progress-spinner off --skip-editable
