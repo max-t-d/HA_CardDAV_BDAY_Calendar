@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
@@ -33,6 +34,8 @@ from .const import CONF_ADDRESSBOOKS, DEFAULT_URL, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
+_HOST_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+
 STEP_USER_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_URL, default=DEFAULT_URL): str,
@@ -41,6 +44,41 @@ STEP_USER_SCHEMA = vol.Schema(
         vol.Optional(CONF_VERIFY_SSL, default=True): bool,
     }
 )
+
+
+def _is_valid_hostname(hostname: str) -> bool:
+    """Return True for an IPv6 literal or a syntactically valid hostname."""
+    if ":" in hostname:
+        return True
+    try:
+        host = hostname.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        return False
+    if host.endswith("."):
+        host = host[:-1]
+    if not host or len(host) > 253:
+        return False
+    return all(_HOST_LABEL_RE.match(label) for label in host.split("."))
+
+
+def _url_error(url: str) -> str | None:
+    """Return the translation key of a URL problem, or None if it is usable.
+
+    Only https URLs with a valid hostname and without embedded credentials are
+    accepted; the client enforces the same rule at runtime.
+    """
+    if any(char.isspace() for char in url):
+        return "invalid_url"
+    try:
+        parts = urlsplit(url)
+        hostname = parts.hostname
+    except ValueError:
+        return "invalid_url"
+    if parts.scheme != "https" or not hostname or not _is_valid_hostname(hostname):
+        return "invalid_url"
+    if parts.username is not None or parts.password is not None:
+        return "url_contains_credentials"
+    return None
 
 
 class CardDavBirthdayConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -54,7 +92,9 @@ class CardDavBirthdayConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def _discover(self, data: Mapping[str, Any]) -> list[AddressBook]:
         client = CardDavClient(
-            async_get_clientsession(self.hass, verify_ssl=data[CONF_VERIFY_SSL]),
+            async_get_clientsession(
+                self.hass, verify_ssl=data.get(CONF_VERIFY_SSL, True)
+            ),
             data[CONF_URL],
             data[CONF_USERNAME],
             data[CONF_PASSWORD],
@@ -66,7 +106,10 @@ class CardDavBirthdayConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Ask for server, user and password, then discover addressbooks."""
         errors: dict[str, str] = {}
-        if user_input is not None:
+        url_error = _url_error(user_input[CONF_URL]) if user_input is not None else None
+        if url_error is not None:
+            errors["base"] = url_error
+        elif user_input is not None:
             try:
                 books = await self._discover(user_input)
             except CardDavAuthError:

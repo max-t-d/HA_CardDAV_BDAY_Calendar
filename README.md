@@ -95,6 +95,12 @@ The interval is fixed in `custom_components/carddav_bday_calendar/const.py`
   next birthday.
 - Only contacts with a parseable `BDAY` appear. If an addressbook is large,
   the first refresh may take a moment.
+- Connections require `https://`; plain `http://` URLs are rejected, and
+  redirects to non-https URLs are refused.
+- *Verify SSL certificate* stays enabled by default and should stay that way.
+  Only disable it for a self-signed certificate on a server you control –
+  without certificate verification, credentials and contact data can be
+  intercepted.
 
 ## License
 

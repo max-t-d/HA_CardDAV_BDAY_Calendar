@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import pytest
+
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import (
     CONF_PASSWORD,
@@ -129,6 +131,32 @@ async def test_flow_aborts_for_same_account(hass: HomeAssistant) -> None:
     assert result["reason"] == "already_configured"
 
 
+@pytest.mark.parametrize(
+    ("url", "error"),
+    [
+        ("http://contacts.icloud.com", "invalid_url"),
+        ("file:///etc/passwd", "invalid_url"),
+        ("ftp://contacts.icloud.com", "invalid_url"),
+        ("contacts.icloud.com", "invalid_url"),
+        ("https://", "invalid_url"),
+        ("https://exa mple.com", "invalid_url"),
+        ("https://user:secret@contacts.icloud.com", "url_contains_credentials"),
+    ],
+)
+async def test_flow_rejects_unusable_url(
+    hass: HomeAssistant, url: str, error: str
+) -> None:
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    with patch(f"{CLIENT}.discover_addressbooks") as discover:
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {**USER_INPUT, CONF_URL: url}
+        )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": error}
+    discover.assert_not_called()
+    hass.config_entries.flow.async_abort(result["flow_id"])
+
+
 # --- reauth --------------------------------------------------------------
 
 
@@ -164,6 +192,72 @@ async def test_server_down_retries_setup(hass: HomeAssistant) -> None:
         await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.SETUP_RETRY
+
+
+# --- verify_ssl ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [({}, True), ({CONF_VERIFY_SSL: True}, True), ({CONF_VERIFY_SSL: False}, False)],
+)
+async def test_setup_defaults_verify_ssl_to_true(
+    hass: HomeAssistant, extra: dict[str, object], expected: bool
+) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="user@example.com",
+        unique_id="verify-ssl-entry",
+        data={
+            CONF_URL: USER_INPUT[CONF_URL],
+            CONF_USERNAME: USER_INPUT[CONF_USERNAME],
+            CONF_PASSWORD: USER_INPUT[CONF_PASSWORD],
+            CONF_ADDRESSBOOKS: [BOOK.url],
+            **extra,
+        },
+    )
+    entry.add_to_hass(hass)
+    with patch(
+        "custom_components.carddav_bday_calendar.async_get_clientsession"
+    ) as get_session, patch(f"{CLIENT}.fetch_birthdays", return_value=[]):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert get_session.call_args.kwargs["verify_ssl"] is expected
+
+
+async def test_reauth_defaults_verify_ssl_to_true_without_key(
+    hass: HomeAssistant,
+) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="user@example.com",
+        unique_id="legacy-without-verify-ssl",
+        data={
+            CONF_URL: USER_INPUT[CONF_URL],
+            CONF_USERNAME: USER_INPUT[CONF_USERNAME],
+            CONF_PASSWORD: USER_INPUT[CONF_PASSWORD],
+            CONF_ADDRESSBOOKS: [BOOK.url],
+        },
+    )
+    entry.add_to_hass(hass)
+    with patch(f"{CLIENT}.fetch_birthdays", side_effect=CardDavAuthError("revoked")):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert [f["context"]["source"] for f in flows] == ["reauth"]
+
+    with patch(
+        "custom_components.carddav_bday_calendar.config_flow.async_get_clientsession"
+    ) as get_session, patch(
+        f"{CLIENT}.discover_addressbooks", return_value=[BOOK]
+    ), patch(f"{CLIENT}.fetch_birthdays", return_value=[]):
+        result = await hass.config_entries.flow.async_configure(
+            flows[0]["flow_id"], {CONF_PASSWORD: "new-password"}
+        )
+        await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert get_session.call_args.kwargs["verify_ssl"] is True
 
 
 # --- calendar entity -----------------------------------------------------

@@ -83,6 +83,30 @@ class CardDavHttpError(CardDavError):
         self.status = status
 
 
+def _validate_url(url: str) -> str:
+    """Reject URLs that must not be contacted and return the URL unchanged.
+
+    Central check for every URL the client contacts (configured server URL,
+    redirect targets and URLs taken from DAV responses): only https URLs with a
+    hostname and without embedded credentials are accepted. A host allowlist
+    belongs in here as well.
+    """
+    try:
+        parts = urlsplit(url)
+        hostname = parts.hostname
+    except ValueError as err:
+        raise CardDavError("Refusing to contact a malformed URL") from err
+    if parts.scheme != "https":
+        raise CardDavError(
+            f"Refusing to contact a non-https URL (scheme: {parts.scheme or 'none'})"
+        )
+    if not hostname:
+        raise CardDavError("Refusing to contact a URL without a host")
+    if parts.username is not None or parts.password is not None:
+        raise CardDavError("Refusing to contact a URL with embedded credentials")
+    return url
+
+
 @dataclass(frozen=True, slots=True)
 class AddressBook:
     url: str
@@ -214,10 +238,11 @@ class CardDavClient:
     ) -> tuple[int, bytes, str]:
         """Send a request, following redirects manually so credentials survive them.
 
-        Returns (status, body, final_url). Raises on 401, network errors and
-        https -> http downgrades.
+        Returns (status, body, final_url). Raises on non-https URLs (including
+        https -> http redirects), 401 and network errors.
         """
         headers = {"Content-Type": "application/xml; charset=utf-8", "Depth": depth}
+        url = _validate_url(url)
         for _ in range(_MAX_REDIRECTS + 1):
             try:
                 async with self._session.request(
@@ -231,10 +256,8 @@ class CardDavClient:
                 ) as response:
                     location = response.headers.get("Location")
                     if response.status in (301, 302, 307, 308) and location:
-                        target = urljoin(url, location)
-                        if urlsplit(url).scheme == "https" and urlsplit(target).scheme != "https":
-                            raise CardDavError("Refusing redirect from https to http")
-                        url = target
+                        # Also rejects https -> http downgrades.
+                        url = _validate_url(urljoin(url, location))
                         continue
                     if response.status == 401:
                         raise CardDavAuthError("Invalid credentials")
@@ -259,7 +282,7 @@ class CardDavClient:
             if resource.is_addressbook:
                 return [
                     AddressBook(
-                        resource.href,
+                        _validate_url(resource.href),
                         resource.displayname or _name_from_href(resource.href),
                     )
                 ]
@@ -274,7 +297,9 @@ class CardDavClient:
             return []
 
         return [
-            AddressBook(r.href, r.displayname or _name_from_href(r.href))
+            AddressBook(
+                _validate_url(r.href), r.displayname or _name_from_href(r.href)
+            )
             for r in await self._propfind(home, "1")
             if r.is_addressbook
         ]

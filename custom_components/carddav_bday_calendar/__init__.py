@@ -24,7 +24,9 @@ type CardDavConfigEntry = ConfigEntry[BirthdayCoordinator]
 
 async def async_setup_entry(hass: HomeAssistant, entry: CardDavConfigEntry) -> bool:
     """Set up the integration from a config entry."""
-    session = async_get_clientsession(hass, verify_ssl=entry.data[CONF_VERIFY_SSL])
+    session = async_get_clientsession(
+        hass, verify_ssl=entry.data.get(CONF_VERIFY_SSL, True)
+    )
     client = CardDavClient(
         session,
         entry.data[CONF_URL],

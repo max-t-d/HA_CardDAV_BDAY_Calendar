@@ -9,6 +9,7 @@ from custom_components.carddav_bday_calendar.carddav import (
     CardDavAuthError,
     CardDavClient,
     CardDavConnectionError,
+    CardDavError,
     CardDavHttpError,
     parse_report,
 )
@@ -172,9 +173,67 @@ async def test_https_to_http_redirect_is_refused():
     session = FakeSession(
         {("PROPFIND", ROOT): [FakeResponse(302, headers={"Location": "http://evil.example/"})]}
     )
-    with pytest.raises(Exception, match="Refusing redirect"):
+    with pytest.raises(CardDavError, match="non-https"):
         await _client(session).discover_addressbooks()
     assert len(session.calls) == 1
+
+
+async def test_redirect_to_other_scheme_is_refused():
+    session = FakeSession(
+        {("PROPFIND", ROOT): [FakeResponse(301, headers={"Location": "ftp://evil.example/dav/"})]}
+    )
+    with pytest.raises(CardDavError, match="non-https"):
+        await _client(session).discover_addressbooks()
+    assert len(session.calls) == 1
+
+
+async def test_http_server_url_is_refused_before_any_request():
+    session = FakeSession({})
+    with pytest.raises(CardDavError, match="non-https"):
+        await _client(session, "http://contacts.icloud.com").discover_addressbooks()
+    assert session.calls == []
+
+
+async def test_http_addressbook_url_is_refused_before_any_request():
+    session = FakeSession({})
+    with pytest.raises(CardDavError, match="non-https"):
+        await _client(session).fetch_birthdays("http://contacts.icloud.com/book/")
+    assert session.calls == []
+
+
+async def test_non_https_url_from_server_response_is_refused():
+    principal = _multistatus(
+        _response(
+            "/",
+            "<d:current-user-principal><d:href>http://127.0.0.1:8123/</d:href>"
+            "</d:current-user-principal>",
+        )
+    )
+    session = FakeSession({("PROPFIND", ROOT): [FakeResponse(207, principal)]})
+    with pytest.raises(CardDavError, match="non-https"):
+        await _client(session).discover_addressbooks()
+    assert [url for _, url, _ in session.calls] == [ROOT]
+
+
+async def test_non_https_addressbook_href_is_refused():
+    listing = _multistatus(
+        _response(
+            "http://evil.example/dav/book/",
+            "<d:resourcetype><d:collection/><c:addressbook/></d:resourcetype>",
+        )
+    )
+    session = FakeSession({("PROPFIND", ROOT): [FakeResponse(207, listing)]})
+    with pytest.raises(CardDavError, match="non-https"):
+        await _client(session).discover_addressbooks()
+    assert len(session.calls) == 1
+
+
+async def test_url_with_embedded_credentials_is_refused():
+    session = FakeSession({})
+    with pytest.raises(CardDavError, match="credentials") as err:
+        await _client(session, "https://user:secret@contacts.icloud.com").discover_addressbooks()
+    assert "secret" not in str(err.value)
+    assert session.calls == []
 
 
 async def test_401_is_auth_error():
