@@ -328,6 +328,17 @@ async def test_303_and_305_redirects_are_not_followed(status: int):
     assert [url for _, url, _ in session.calls] == [ROOT]
 
 
+async def test_redirect_loop_on_same_host_hits_the_redirect_limit():
+    url = "https://radicale.example/dav/"
+    session = FakeSession(
+        {("PROPFIND", url): [FakeResponse(302, headers={"Location": "/dav/"})]}
+    )
+    with pytest.raises(CardDavError, match="Too many redirects"):
+        await _client(session, url).discover_addressbooks()
+    # _MAX_REDIRECTS = 5 redirects are followed, so 6 requests are sent in total.
+    assert [u for _, u, _ in session.calls] == [url] * 6
+
+
 @pytest.mark.parametrize(
     "target",
     [
@@ -550,6 +561,10 @@ async def test_fetch_birthdays_without_any_birthday_is_empty_not_an_error(caplog
     report = _report(_vcard("1", "No Birthday", None))
     session = FakeSession({("REPORT", BOOK): [FakeResponse(207, report)]})
     assert await _client(session).fetch_birthdays(BOOK) == []
+    # Both the filtered query and the unfiltered fallback are sent.
+    assert len(session.calls) == 2
+    assert b"prop-filter" in session.calls[0][2]["data"]
+    assert b"prop-filter" not in session.calls[1][2]["data"]
     assert "No birthdays found" in caplog.text
     assert "1 vCards seen" in caplog.text
 
@@ -581,5 +596,5 @@ async def test_unreadable_bday_formats_are_warned_about(caplog):
 
 
 def test_parse_report_rejects_garbage():
-    with pytest.raises(Exception, match="Invalid XML"):
+    with pytest.raises(CardDavError, match="Invalid XML"):
         parse_report(b"<not xml")

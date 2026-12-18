@@ -131,6 +131,20 @@ async def test_flow_aborts_for_same_account(hass: HomeAssistant) -> None:
     assert result["reason"] == "already_configured"
 
 
+async def test_flow_aborts_for_same_account_regardless_of_username_case(
+    hass: HomeAssistant,
+) -> None:
+    # The unique_id lowercases the username, so this is still the same account.
+    _entry().add_to_hass(hass)
+    with patch(f"{CLIENT}.discover_addressbooks", return_value=[BOOK]):
+        result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {**USER_INPUT, CONF_USERNAME: "User@Example.com"}
+        )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+
+
 @pytest.mark.parametrize(
     ("url", "error"),
     [
@@ -192,6 +206,44 @@ async def test_server_down_retries_setup(hass: HomeAssistant) -> None:
         await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.SETUP_RETRY
+
+
+async def test_unload_removes_the_calendar_entity(hass: HomeAssistant) -> None:
+    entry = _entry()
+    await _setup(hass, entry)
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.get("calendar.birthdays") is not None
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.NOT_LOADED
+    assert hass.states.get("calendar.birthdays") is None
+
+
+async def test_failure_of_one_addressbook_fails_the_whole_refresh(
+    hass: HomeAssistant,
+) -> None:
+    # Current behavior: the coordinator has no partial success, so one broken
+    # addressbook makes the whole first refresh (and thus setup) fail.
+    other = AddressBook("https://c.example/work/", "Arbeit")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="user@example.com",
+        unique_id="two-addressbooks",
+        data={**USER_INPUT, CONF_ADDRESSBOOKS: [BOOK.url, other.url]},
+    )
+    entry.add_to_hass(hass)
+
+    def fetch(url: str) -> list[Birthday]:
+        if url == BOOK.url:
+            return BIRTHDAYS
+        raise CardDavConnectionError("down")
+
+    with patch(f"{CLIENT}.fetch_birthdays", side_effect=fetch):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert hass.states.get("calendar.birthdays") is None
 
 
 async def test_stored_addressbook_url_on_other_host_is_refused(hass: HomeAssistant) -> None:
