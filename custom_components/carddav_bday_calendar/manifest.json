@@ -1,6 +1,7 @@
 {
   "domain": "carddav_bday_calendar",
   "name": "CardDAV Birthday Calendar",
+  "categories": ["productivity_information.calendars_todos"],
   "codeowners": ["@max-t-d"],
   "config_flow": true,
   "documentation": "https://github.com/max-t-d/ha_carddav_bday_calendar",

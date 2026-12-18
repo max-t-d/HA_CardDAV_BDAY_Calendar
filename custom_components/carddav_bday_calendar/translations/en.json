@@ -11,7 +11,7 @@
           "verify_ssl": "Verify SSL certificate"
         },
         "data_description": {
-          "url": "The server root or a direct addressbook URL. Only https:// URLs are accepted. Addressbooks are discovered automatically.",
+          "url": "The server root or a direct addressbook URL. Only URLs that start with https are accepted. Addressbooks are discovered automatically.",
           "verify_ssl": "Leave enabled. Only disable this for a self-signed certificate on a server you control: without certificate verification, credentials and contacts can be intercepted."
         }
       },
@@ -33,7 +33,7 @@
     "error": {
       "cannot_connect": "Failed to connect to the server",
       "invalid_auth": "Invalid username or password",
-      "invalid_url": "Enter a valid https:// URL with a hostname, e.g. https://contacts.icloud.com",
+      "invalid_url": "Enter a valid URL that starts with https and includes a hostname",
       "url_contains_credentials": "Remove the username and password from the URL and enter them in the fields below",
       "no_addressbooks": "No addressbooks found on this server",
       "no_addressbook_selected": "Select at least one addressbook",
