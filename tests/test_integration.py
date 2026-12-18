@@ -8,12 +8,14 @@ import pytest
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import (
+    ATTR_RESTORED,
     CONF_PASSWORD,
     CONF_URL,
     CONF_USERNAME,
     CONF_VERIFY_SSL,
     STATE_OFF,
     STATE_ON,
+    STATE_UNAVAILABLE,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
@@ -219,7 +221,14 @@ async def test_unload_removes_the_calendar_entity(hass: HomeAssistant) -> None:
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.NOT_LOADED
-    assert hass.states.get("calendar.birthdays") is None
+    # Unloading removes the live entity from the platform, but Home Assistant
+    # deliberately keeps the entity registry entry and replaces the state with
+    # an unavailable, restored placeholder (Entity.async_remove ->
+    # RegistryEntry.write_unavailable_state).
+    state = hass.states.get("calendar.birthdays")
+    assert state is not None
+    assert state.state == STATE_UNAVAILABLE
+    assert state.attributes[ATTR_RESTORED] is True
 
 
 async def test_calendar_entity_belongs_to_a_service_device(hass: HomeAssistant) -> None:
