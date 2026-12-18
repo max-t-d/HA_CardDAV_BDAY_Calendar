@@ -6,6 +6,7 @@ Deliberately free of Home Assistant imports so it can be tested on its own.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 import re
 import xml.etree.ElementTree as ET
@@ -24,6 +25,12 @@ CARDDAV = "{urn:ietf:params:xml:ns:carddav}"
 
 _TIMEOUT = aiohttp.ClientTimeout(total=60)
 _MAX_REDIRECTS = 5
+_REDIRECT_STATUSES = frozenset({301, 302, 307, 308})
+
+# Narrow allowlist for iCloud CardDAV: Apple redirects accounts to a shard
+# host named pNN-contacts.icloud.com (exactly two digits).
+_ICLOUD_HOST = "contacts.icloud.com"
+_ICLOUD_SHARD_HOST_RE = re.compile(r"^p[0-9]{2}-contacts\.icloud\.com$")
 
 _PROPFIND_BODY = """<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav">
@@ -83,14 +90,32 @@ class CardDavHttpError(CardDavError):
         self.status = status
 
 
-def _validate_url(url: str) -> str:
-    """Reject URLs that must not be contacted and return the URL unchanged.
+def _is_icloud_host(host: str) -> bool:
+    """Return True for the documented iCloud CardDAV hosts."""
+    return host == _ICLOUD_HOST or bool(_ICLOUD_SHARD_HOST_RE.fullmatch(host))
 
-    Central check for every URL the client contacts (configured server URL,
-    redirect targets and URLs taken from DAV responses): only https URLs with a
-    hostname and without embedded credentials are accepted. A host allowlist
-    belongs in here as well.
-    """
+
+def _normalize_host(hostname: str) -> str:
+    """Normalize a hostname for comparison (lowercase ASCII, no trailing dot)."""
+    host = hostname.rstrip(".")
+    try:
+        return str(ipaddress.ip_address(host))
+    except ValueError:
+        pass
+    try:
+        host = host.encode("idna").decode("ascii")
+    except UnicodeError as err:
+        raise CardDavError(
+            "Refusing to contact a URL with an invalid host name"
+        ) from err
+    host = host.lower()
+    if not host:
+        raise CardDavError("Refusing to contact a URL without a host")
+    return host
+
+
+def _parse_url(url: str) -> tuple[str, int]:
+    """Check the basic URL rules and return (normalized host, effective port)."""
     try:
         parts = urlsplit(url)
         hostname = parts.hostname
@@ -104,6 +129,76 @@ def _validate_url(url: str) -> str:
         raise CardDavError("Refusing to contact a URL without a host")
     if parts.username is not None or parts.password is not None:
         raise CardDavError("Refusing to contact a URL with embedded credentials")
+    try:
+        port = parts.port
+    except ValueError as err:
+        raise CardDavError("Refusing to contact a URL with an invalid port") from err
+    return _normalize_host(hostname), port if port is not None else 443
+
+
+def _is_blocked_host(host: str) -> bool:
+    """Return True for loopback, link-local, private or unspecified targets."""
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback or ip.is_link_local or ip.is_private or ip.is_unspecified
+
+
+class _UrlValidator:
+    """Central URL/host validation for every request of one CardDAV client.
+
+    Rules, derived from the configured server URL:
+    - Only https URLs without embedded credentials.
+    - Hosts and ports are compared normalized (case-insensitive, IDNA, no
+      trailing dot, default https port 443).
+    - Default allowlist: exactly the configured host and port.
+    - iCloud exception: when the configured host is an iCloud CardDAV host,
+      contacts.icloud.com and the documented shard hosts
+      pNN-contacts.icloud.com (exactly two digits) are allowed, on the
+      configured port only. No arbitrary subdomains or other hosts.
+    - Server-supplied URLs must not target loopback, link-local or private IP
+      addresses. Only the host the user configured explicitly is exempt, so
+      local Radicale/Nextcloud instances keep working.
+    """
+
+    def __init__(self, server_url: str) -> None:
+        host, port = _parse_url(server_url)
+        self._host = host
+        self._port = port
+        self._allow_icloud_hosts = _is_icloud_host(host)
+
+    def validate(self, url: str) -> str:
+        """Reject URLs that must not be contacted and return the URL unchanged."""
+        host, port = _parse_url(url)
+        if host != self._host and _is_blocked_host(host):
+            raise CardDavError(
+                "Refusing to contact a loopback, link-local or private address"
+            )
+        if port != self._port:
+            raise CardDavError("Refusing to contact a URL on a different port")
+        if host != self._host and not (
+            self._allow_icloud_hosts and _is_icloud_host(host)
+        ):
+            raise CardDavError(
+                "Refusing to contact a host that is not allowed for this server"
+            )
+        return url
+
+
+def _validate_url(url: str, *, server_url: str | None = None) -> str:
+    """Validate a URL via the central rules and return it unchanged.
+
+    Without ``server_url`` only the basic URL rules are checked; with a
+    configured server URL the full allowlist and target rules apply.
+    """
+    if server_url is not None:
+        return _UrlValidator(server_url).validate(url)
+    _parse_url(url)
     return url
 
 
@@ -124,16 +219,30 @@ class Resource:
     home_set: str | None = None
 
 
-def _inner_href(prop: ET.Element, tag: str, base_url: str) -> str | None:
+def _inner_href(
+    prop: ET.Element,
+    tag: str,
+    base_url: str,
+    validator: _UrlValidator | None = None,
+) -> str | None:
     element = prop.find(tag)
     if element is None:
         return None
     href = element.findtext(f"{DAV}href")
-    return urljoin(base_url, href.strip()) if href and href.strip() else None
+    if not href or not href.strip():
+        return None
+    url = urljoin(base_url, href.strip())
+    return validator.validate(url) if validator is not None else url
 
 
-def parse_multistatus(data: bytes, base_url: str) -> list[Resource]:
-    """Parse a PROPFIND multistatus body; hrefs are resolved against ``base_url``."""
+def parse_multistatus(
+    data: bytes, base_url: str, validator: _UrlValidator | None = None
+) -> list[Resource]:
+    """Parse a PROPFIND multistatus body; hrefs are resolved against ``base_url``.
+
+    If ``validator`` is given, every resolved href (including
+    current-user-principal and addressbook-home-set) is validated before use.
+    """
     try:
         root = ET.fromstring(data)
     except ET.ParseError as err:
@@ -142,9 +251,12 @@ def parse_multistatus(data: bytes, base_url: str) -> list[Resource]:
     resources: list[Resource] = []
     for response in root.iter(f"{DAV}response"):
         href = response.findtext(f"{DAV}href")
-        if not href:
+        if not href or not href.strip():
             continue
-        resource = Resource(href=urljoin(base_url, href.strip()))
+        href_url = urljoin(base_url, href.strip())
+        if validator is not None:
+            validator.validate(href_url)
+        resource = Resource(href=href_url)
         for propstat in response.findall(f"{DAV}propstat"):
             if " 200" not in (propstat.findtext(f"{DAV}status") or ""):
                 continue
@@ -157,10 +269,10 @@ def parse_multistatus(data: bytes, base_url: str) -> list[Resource]:
             if name := prop.findtext(f"{DAV}displayname"):
                 resource.displayname = name.strip()
             resource.principal = resource.principal or _inner_href(
-                prop, f"{DAV}current-user-principal", base_url
+                prop, f"{DAV}current-user-principal", base_url, validator
             )
             resource.home_set = resource.home_set or _inner_href(
-                prop, f"{CARDDAV}addressbook-home-set", base_url
+                prop, f"{CARDDAV}addressbook-home-set", base_url, validator
             )
         resources.append(resource)
     return resources
@@ -232,17 +344,21 @@ class CardDavClient:
         self._session = session
         self._url = url
         self._auth = aiohttp.BasicAuth(username, password)
+        self._validator = _UrlValidator(url)
 
     async def _request(
         self, method: str, url: str, *, depth: str, body: str
     ) -> tuple[int, bytes, str]:
-        """Send a request, following redirects manually so credentials survive them.
+        """Send a request to a validated URL, following allowed redirects.
 
-        Returns (status, body, final_url). Raises on non-https URLs (including
-        https -> http redirects), 401 and network errors.
+        Returns (status, body, final_url). Every URL—including each redirect
+        target—is checked by the central URL validator before it is contacted,
+        so credentials are only sent to allowed hosts. Raises on URL policy
+        violations, unsupported redirects, missing Location headers, 401 and
+        network errors.
         """
         headers = {"Content-Type": "application/xml; charset=utf-8", "Depth": depth}
-        url = _validate_url(url)
+        url = self._validator.validate(url)
         for _ in range(_MAX_REDIRECTS + 1):
             try:
                 async with self._session.request(
@@ -255,10 +371,20 @@ class CardDavClient:
                     timeout=_TIMEOUT,
                 ) as response:
                     location = response.headers.get("Location")
-                    if response.status in (301, 302, 307, 308) and location:
-                        # Also rejects https -> http downgrades.
-                        url = _validate_url(urljoin(url, location))
+                    if response.status in _REDIRECT_STATUSES:
+                        if not location or not location.strip():
+                            raise CardDavError(
+                                f"Refusing HTTP {response.status} redirect "
+                                "without a Location header"
+                            )
+                        url = self._validator.validate(
+                            urljoin(url, location.strip())
+                        )
                         continue
+                    if response.status in (303, 305):
+                        raise CardDavError(
+                            f"Refusing to follow HTTP {response.status} redirect"
+                        )
                     if response.status == 401:
                         raise CardDavAuthError("Invalid credentials")
                     return response.status, await response.read(), url
@@ -272,7 +398,7 @@ class CardDavClient:
         )
         if status != 207:
             raise CardDavHttpError(status, final_url)
-        return parse_multistatus(data, final_url)
+        return parse_multistatus(data, final_url, self._validator)
 
     async def _discover_from(self, start_url: str) -> list[AddressBook]:
         resources = await self._propfind(start_url, "0")
@@ -282,7 +408,7 @@ class CardDavClient:
             if resource.is_addressbook:
                 return [
                     AddressBook(
-                        _validate_url(resource.href),
+                        self._validator.validate(resource.href),
                         resource.displayname or _name_from_href(resource.href),
                     )
                 ]
@@ -298,7 +424,8 @@ class CardDavClient:
 
         return [
             AddressBook(
-                _validate_url(r.href), r.displayname or _name_from_href(r.href)
+                self._validator.validate(r.href),
+                r.displayname or _name_from_href(r.href),
             )
             for r in await self._propfind(home, "1")
             if r.is_addressbook

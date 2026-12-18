@@ -97,6 +97,13 @@ The interval is fixed in `custom_components/carddav_bday_calendar/const.py`
   the first refresh may take a moment.
 - Connections require `https://`; plain `http://` URLs are rejected, and
   redirects to non-https URLs are refused.
+- Requests only go to the configured host and port. For iCloud the documented
+  Apple CardDAV shard hosts `contacts.icloud.com` and
+  `pNN-contacts.icloud.com` are also allowed. Redirects or URLs returned by the
+  server that point to another host or port are refused before any request, so
+  credentials are never sent there. Server-provided URLs to loopback,
+  link-local or private IP addresses are rejected unless that exact address is
+  the server you configured yourself (for local Radicale/Nextcloud instances).
 - *Verify SSL certificate* stays enabled by default and should stay that way.
   Only disable it for a self-signed certificate on a server you control –
   without certificate verification, credentials and contact data can be

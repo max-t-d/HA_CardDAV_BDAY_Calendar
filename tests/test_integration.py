@@ -194,6 +194,20 @@ async def test_server_down_retries_setup(hass: HomeAssistant) -> None:
     assert entry.state is ConfigEntryState.SETUP_RETRY
 
 
+async def test_stored_addressbook_url_on_other_host_is_refused(hass: HomeAssistant) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="user@example.com",
+        unique_id="manipulated-addressbook",
+        data={**USER_INPUT, CONF_ADDRESSBOOKS: ["https://other.example/book/"]},
+    )
+    entry.add_to_hass(hass)
+    # The real client rejects the stored URL before any request is sent.
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+
+
 # --- verify_ssl ----------------------------------------------------------
 
 
