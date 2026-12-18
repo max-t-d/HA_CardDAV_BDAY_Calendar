@@ -1,12 +1,14 @@
 {
   "domain": "carddav_bday_calendar",
   "name": "CardDAV Birthday Calendar",
+  "categories": ["productivity_information.calendars_todos"],
   "codeowners": ["@max-t-d"],
   "config_flow": true,
   "documentation": "https://github.com/max-t-d/ha_carddav_bday_calendar",
   "integration_type": "service",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/max-t-d/ha_carddav_bday_calendar/issues",
+  "loggers": ["custom_components.carddav_bday_calendar"],
   "requirements": [],
   "version": "0.1.4"
 }

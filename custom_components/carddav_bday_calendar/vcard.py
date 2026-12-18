@@ -10,6 +10,14 @@ from datetime import date
 # marks it with the X-APPLE-OMIT-YEAR parameter.
 APPLE_PLACEHOLDER_YEAR = 1604
 
+# Plausibility corridor for birth years: 1 <= year <= reference.year (the
+# reference date defaults to today and can be injected for tests). Year 0000,
+# the Apple placeholder 1604 and extreme/future years such as 9998/9999 are
+# treated like "without year": they cannot be valid birth years and would
+# otherwise break date arithmetic later. Dates with an explicit year are still
+# validated against the real calendar (e.g. 1900-02-29 is rejected, not
+# silently turned into a valid 29 Feb).
+
 _UNFOLD_RE = re.compile(r"\r?\n[ \t]")
 _FULL_RE = re.compile(r"^(\d{4})-?(\d{2})-?(\d{2})$")
 _NO_YEAR_RE = re.compile(r"^--(\d{2})-?(\d{2})$")
@@ -32,34 +40,49 @@ def _unescape(value: str) -> str:
 
 
 def parse_bday(
-    value: str, params: list[str] | None = None
+    value: str, params: list[str] | None = None, *, today: date | None = None
 ) -> tuple[int | None, int, int] | None:
     """Parse a BDAY value into (year | None, month, day).
 
     Accepts YYYY-MM-DD, YYYYMMDD, --MM-DD, --MMDD and date-times (the time
-    part is dropped). Returns None for anything else (e.g. free text).
+    part is dropped). Returns None for anything else (e.g. free text) and for
+    dates that do not exist in the given birth year (e.g. 1900-02-29).
+
+    ``today`` is the reference date for the birth-year plausibility corridor
+    (default: the current date). ``X-APPLE-OMIT-YEAR``, year 0000, the Apple
+    placeholder year 1604 and implausible years (outside 1..today.year) are
+    returned as "without year", keeping month and day.
     """
     value = value.strip().split("T", 1)[0]
     omit_year = any(p.upper().startswith("X-APPLE-OMIT-YEAR") for p in params or [])
+    reference = today or date.today()
 
     year: int | None
     if match := _FULL_RE.match(value):
         year, month, day = int(match[1]), int(match[2]), int(match[3])
         if omit_year or year in (0, APPLE_PLACEHOLDER_YEAR):
             year = None
+        else:
+            try:
+                date(year, month, day)
+            except ValueError:
+                return None
+            if year > reference.year:
+                year = None
     elif match := _NO_YEAR_RE.match(value):
         year, month, day = None, int(match[1]), int(match[2])
     else:
         return None
 
-    try:
-        date(2000, month, day)  # 2000 is a leap year, so 29 Feb stays valid
-    except ValueError:
-        return None
+    if year is None:
+        try:
+            date(2000, month, day)  # 2000 is a leap year, so 29 Feb stays valid
+        except ValueError:
+            return None
     return year, month, day
 
 
-def parse_vcard(text: str) -> Birthday | None:
+def parse_vcard(text: str, *, today: date | None = None) -> Birthday | None:
     """Return the Birthday for a single vCard, or None if it has no usable BDAY."""
     uid = fn = n_name = org = None
     bday: tuple[int | None, int, int] | None = None
@@ -85,7 +108,7 @@ def parse_vcard(text: str) -> Birthday | None:
         elif name == "ORG" and org is None:
             org = _unescape(value.split(";")[0])
         elif name == "BDAY" and bday is None:
-            bday = parse_bday(value, params)
+            bday = parse_bday(value, params, today=today)
 
     if bday is None:
         return None
