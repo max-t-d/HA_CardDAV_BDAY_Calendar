@@ -6,12 +6,14 @@ from datetime import date, datetime, time, timedelta
 
 from homeassistant.components.calendar import CalendarEntity, CalendarEvent
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from . import CardDavConfigEntry
 from .birthdays import event_title, next_occurrence, occurrences_between
+from .const import DOMAIN
 from .coordinator import BirthdayCoordinator
 from .vcard import Birthday
 
@@ -22,7 +24,7 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up the birthday calendar."""
-    async_add_entities([BirthdayCalendar(entry.runtime_data, entry.entry_id)])
+    async_add_entities([BirthdayCalendar(entry.runtime_data, entry)])
 
 
 def _all_day_event(birthday: Birthday, occurrence: date) -> CalendarEvent:
@@ -42,9 +44,18 @@ class BirthdayCalendar(CoordinatorEntity[BirthdayCoordinator], CalendarEntity):
     _attr_translation_key = "birthdays"
     _attr_icon = "mdi:cake-variant"
 
-    def __init__(self, coordinator: BirthdayCoordinator, entry_id: str) -> None:
+    def __init__(
+        self, coordinator: BirthdayCoordinator, entry: CardDavConfigEntry
+    ) -> None:
         super().__init__(coordinator)
-        self._attr_unique_id = entry_id
+        self._attr_unique_id = entry.entry_id
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name=entry.title,
+            manufacturer="CardDAV",
+            model="Birthday Calendar",
+            entry_type=DeviceEntryType.SERVICE,
+        )
 
     @property
     def event(self) -> CalendarEvent | None:

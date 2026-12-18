@@ -27,6 +27,11 @@ that creates a single calendar instead.
 
 ## Installation
 
+Home Assistant **2024.11.0 or newer** is required. HACS enforces this via
+`hacs.json`; for a manual installation the integration checks the version
+during setup and refuses to start on older versions with a clear error in the
+log.
+
 ### HACS (recommended)
 
 [![Open your Home Assistant instance and open this repository in HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=max-t-d&repository=HA_CardDAV_BDAY_Calendar&category=integration)
@@ -93,6 +98,13 @@ The interval is fixed in `custom_components/carddav_bday_calendar/const.py`
 
 - The entity state is `on` on a day with a birthday; its attributes show the
   next birthday.
+- Each configured account is registered as a service device in the device
+  registry (`manufacturer: CardDAV`, `model: Birthday Calendar`); the
+  `calendar.birthdays` entity belongs to it.
+- The manifest declares `iot_class: cloud_polling`: the primary use case is
+  iCloud over the internet and CardDAV has no push mechanism. Local CardDAV
+  servers such as Radicale or Nextcloud are supported the same way; they are
+  simply polled every 6 hours as well.
 - Only contacts with a parseable `BDAY` appear. If an addressbook is large,
   the first refresh may take a moment.
 - Connections require `https://`; plain `http://` URLs are rejected, and

@@ -17,6 +17,8 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_component import async_update_entity
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -220,6 +222,26 @@ async def test_unload_removes_the_calendar_entity(hass: HomeAssistant) -> None:
     assert hass.states.get("calendar.birthdays") is None
 
 
+async def test_calendar_entity_belongs_to_a_service_device(hass: HomeAssistant) -> None:
+    entry = _entry()
+    await _setup(hass, entry)
+
+    entity_entry = er.async_get(hass).async_get("calendar.birthdays")
+    assert entity_entry is not None
+    assert entity_entry.device_id is not None
+    device = dr.async_get(hass).async_get(entity_entry.device_id)
+    assert device is not None
+    assert device.identifiers == {(DOMAIN, entry.entry_id)}
+    assert device.name == entry.title
+    assert device.manufacturer == "CardDAV"
+    assert device.model == "Birthday Calendar"
+    assert device.entry_type is dr.DeviceEntryType.SERVICE
+
+    await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    assert dr.async_get(hass).async_get(device.id) is None
+
+
 async def test_failure_of_one_addressbook_fails_the_whole_refresh(
     hass: HomeAssistant,
 ) -> None:
@@ -324,6 +346,40 @@ async def test_reauth_defaults_verify_ssl_to_true_without_key(
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reauth_successful"
     assert get_session.call_args.kwargs["verify_ssl"] is True
+
+
+# --- minimum Home Assistant version --------------------------------------
+
+
+@pytest.mark.parametrize("version", ["2024.10.9", "2024.4.0", "2023.12.0"])
+async def test_setup_refuses_unsupported_home_assistant(
+    hass: HomeAssistant, version: str
+) -> None:
+    entry = _entry()
+    entry.add_to_hass(hass)
+    with patch(
+        "custom_components.carddav_bday_calendar.HA_VERSION", version
+    ), patch(f"{CLIENT}.fetch_birthdays") as fetch:
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    fetch.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "version", ["2024.11.0", "2024.11.0b1", "2025.1.0", "2026.1.0.dev20260101", "dev"]
+)
+async def test_setup_accepts_supported_home_assistant(
+    hass: HomeAssistant, version: str
+) -> None:
+    entry = _entry()
+    entry.add_to_hass(hass)
+    with patch(
+        "custom_components.carddav_bday_calendar.HA_VERSION", version
+    ), patch(f"{CLIENT}.fetch_birthdays", return_value=BIRTHDAYS):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
 
 
 # --- calendar entity -----------------------------------------------------
