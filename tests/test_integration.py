@@ -64,6 +64,21 @@ async def _setup(hass: HomeAssistant, entry: MockConfigEntry) -> None:
         await hass.async_block_till_done()
 
 
+def _calendar_entity_id(hass: HomeAssistant, entry: MockConfigEntry) -> str:
+    """Return the calendar entity ID Home Assistant generated for the entry.
+
+    New installations derive the entity ID from the device name (the account)
+    and the translated entity name, while existing installations keep the ID
+    stored in the entity registry. Tests therefore look it up instead of
+    assuming a fixed ID.
+    """
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "calendar", DOMAIN, entry.entry_id
+    )
+    assert entity_id is not None
+    return entity_id
+
+
 # --- config flow ---------------------------------------------------------
 
 
@@ -215,8 +230,9 @@ async def test_server_down_retries_setup(hass: HomeAssistant) -> None:
 async def test_unload_removes_the_calendar_entity(hass: HomeAssistant) -> None:
     entry = _entry()
     await _setup(hass, entry)
+    entity_id = _calendar_entity_id(hass, entry)
     assert entry.state is ConfigEntryState.LOADED
-    assert hass.states.get("calendar.birthdays") is not None
+    assert hass.states.get(entity_id) is not None
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
@@ -225,7 +241,7 @@ async def test_unload_removes_the_calendar_entity(hass: HomeAssistant) -> None:
     # deliberately keeps the entity registry entry and replaces the state with
     # an unavailable, restored placeholder (Entity.async_remove ->
     # RegistryEntry.write_unavailable_state).
-    state = hass.states.get("calendar.birthdays")
+    state = hass.states.get(entity_id)
     assert state is not None
     assert state.state == STATE_UNAVAILABLE
     assert state.attributes[ATTR_RESTORED] is True
@@ -235,7 +251,7 @@ async def test_calendar_entity_belongs_to_a_service_device(hass: HomeAssistant) 
     entry = _entry()
     await _setup(hass, entry)
 
-    entity_entry = er.async_get(hass).async_get("calendar.birthdays")
+    entity_entry = er.async_get(hass).async_get(_calendar_entity_id(hass, entry))
     assert entity_entry is not None
     assert entity_entry.device_id is not None
     device = dr.async_get(hass).async_get(entity_entry.device_id)
@@ -274,7 +290,10 @@ async def test_failure_of_one_addressbook_fails_the_whole_refresh(
         await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.SETUP_RETRY
-    assert hass.states.get("calendar.birthdays") is None
+    assert (
+        er.async_get(hass).async_get_entity_id("calendar", DOMAIN, entry.entry_id)
+        is None
+    )
 
 
 async def test_stored_addressbook_url_on_other_host_is_refused(hass: HomeAssistant) -> None:
@@ -398,9 +417,10 @@ async def test_state_on_on_a_birthday_and_next_event_attributes(
     hass: HomeAssistant, freezer
 ) -> None:
     freezer.move_to("2026-10-08 12:00:00+02:00")
-    await _setup(hass, _entry())
+    entry = _entry()
+    await _setup(hass, entry)
 
-    state = hass.states.get("calendar.birthdays")
+    state = hass.states.get(_calendar_entity_id(hass, entry))
     assert state is not None
     assert state.state == STATE_ON
     assert state.attributes["message"] == "🎂 Max"
@@ -411,33 +431,37 @@ async def test_state_off_between_birthdays_and_shows_next_with_age(
     hass: HomeAssistant, freezer
 ) -> None:
     freezer.move_to("2026-10-08 12:00:00+02:00")
+    entry = _entry()
     # Keep the patch active: moving time forward also triggers the 6-hourly refresh.
     with patch(f"{CLIENT}.fetch_birthdays", return_value=BIRTHDAYS):
-        await _setup(hass, _entry())
+        await _setup(hass, entry)
+        entity_id = _calendar_entity_id(hass, entry)
         # Two days later Max's and Erika's birthdays are over; the leap-day person is next.
         freezer.move_to("2026-10-10 12:00:00+02:00")
-        await async_update_entity(hass, "calendar.birthdays")
-    state = hass.states.get("calendar.birthdays")
+        await async_update_entity(hass, entity_id)
+    state = hass.states.get(entity_id)
     assert state.state == STATE_OFF
     assert state.attributes["message"] == "🎂 Schaltjahr (35)"  # 1 Mar 2027 is the next one
 
 
 async def test_get_events_service(hass: HomeAssistant, freezer) -> None:
     freezer.move_to("2026-10-08 12:00:00+02:00")
-    await _setup(hass, _entry())
+    entry = _entry()
+    await _setup(hass, entry)
+    entity_id = _calendar_entity_id(hass, entry)
 
     response = await hass.services.async_call(
         "calendar",
         "get_events",
         {
-            "entity_id": "calendar.birthdays",
+            "entity_id": entity_id,
             "start_date_time": "2026-10-01 00:00:00",
             "end_date_time": "2026-10-31 00:00:00",
         },
         blocking=True,
         return_response=True,
     )
-    events = response["calendar.birthdays"]["events"]
+    events = response[entity_id]["events"]
     assert [(e["start"], e["end"], e["summary"]) for e in events] == [
         ("2026-10-08", "2026-10-09", "🎂 Max"),
         ("2026-10-09", "2026-10-10", "🎂 Erika (36)"),
@@ -448,31 +472,33 @@ async def test_get_events_service(hass: HomeAssistant, freezer) -> None:
         "calendar",
         "get_events",
         {
-            "entity_id": "calendar.birthdays",
+            "entity_id": entity_id,
             "start_date_time": "2026-10-09 08:00:00",
             "end_date_time": "2026-10-09 09:00:00",
         },
         blocking=True,
         return_response=True,
     )
-    assert [e["summary"] for e in response["calendar.birthdays"]["events"]] == ["🎂 Erika (36)"]
+    assert [e["summary"] for e in response[entity_id]["events"]] == ["🎂 Erika (36)"]
 
 
 async def test_leap_day_person_in_march_of_non_leap_year(hass: HomeAssistant, freezer) -> None:
     freezer.move_to("2026-10-08 12:00:00+02:00")
-    await _setup(hass, _entry())
+    entry = _entry()
+    await _setup(hass, entry)
+    entity_id = _calendar_entity_id(hass, entry)
     response = await hass.services.async_call(
         "calendar",
         "get_events",
         {
-            "entity_id": "calendar.birthdays",
+            "entity_id": entity_id,
             "start_date_time": "2027-02-01 00:00:00",
             "end_date_time": "2027-04-01 00:00:00",
         },
         blocking=True,
         return_response=True,
     )
-    events = response["calendar.birthdays"]["events"]
+    events = response[entity_id]["events"]
     assert [(e["start"], e["summary"]) for e in events] == [("2027-03-01", "🎂 Schaltjahr (35)")]
 
 
@@ -492,8 +518,10 @@ async def test_extreme_birth_years_and_year_9999_events_keep_entity_working(
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
+    entity_id = _calendar_entity_id(hass, entry)
+
     # Extreme birth years do not raise in the entity state (next_occurrence -> None).
-    state = hass.states.get("calendar.birthdays")
+    state = hass.states.get(entity_id)
     assert state is not None
     assert state.state == STATE_ON
     assert state.attributes["message"] == "🎂 Max"
@@ -503,14 +531,14 @@ async def test_extreme_birth_years_and_year_9999_events_keep_entity_working(
         "calendar",
         "get_events",
         {
-            "entity_id": "calendar.birthdays",
+            "entity_id": entity_id,
             "start_date_time": "9998-01-01 00:00:00",
             "end_date_time": "9999-12-31 00:00:00",
         },
         blocking=True,
         return_response=True,
     )
-    events = response["calendar.birthdays"]["events"]
+    events = response[entity_id]["events"]
     assert [e["start"] for e in events] == [
         "9998-03-01",
         "9998-10-08",
